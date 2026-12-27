@@ -106,12 +106,14 @@ async function openGame(page: Page, puzzleId?: string, waitUntil: "networkidle" 
   // the same adopted single-puzzle inspection surface, now explicitly named.
   const query = `?puzzleId=${encodeURIComponent(puzzleId ?? puzzles[0].id)}`;
   await page.goto(`/${query}`, { waitUntil });
-  await expect(page.getByRole("heading", { name: "セキバンマワシ" })).toBeVisible();
-  await expect(board(page)).toBeVisible();
+  // All of these inspect the same page; avoid queuing a separate round
+  // trip for each assertion on each of the ninety navigations.
+  await Promise.all([
+    expect(page.getByRole("heading", { name: "セキバンマワシ" })).toBeVisible(),
+    expect(board(page)).toBeVisible(),
+    ...(puzzleId ? [expect(page.locator(`[data-puzzle-id="${puzzleId}"]`)).toHaveCount(1)] : []),
+  ]);
   await expect(page.locator("[data-error], [role=alert]")).toHaveCount(0);
-  if (puzzleId) {
-    await expect(page.locator(`[data-puzzle-id="${puzzleId}"]`)).toHaveCount(1);
-  }
 }
 
 async function directionMarkers(page: Page): Promise<Locator> {
@@ -254,15 +256,7 @@ test.describe("R3 board rendering", () => {
       // Await actual renderer/texture readiness, not a fixed 500ms idle period
       // on every navigation. All 90 real pages and the 180s limit are retained.
       await openGame(page, puzzle.id, "domcontentloaded");
-      await expect(page.locator("[data-board-host]")).toHaveAttribute("data-board-renderer", "three");
-      await expect(page.locator("[data-board-host]")).toHaveAttribute("data-board-texture", "ready");
-      const directionEvidence = await assertDirectionFrame(page, index === 0);
-      if (index === 0) {
-        await testInfo.attach("direction-native-batch-equivalence", {
-          body: JSON.stringify(directionEvidence, null, 2), contentType: "application/json",
-        });
-      }
-
+      await expect(page.locator("[data-board-host][data-board-renderer='three']")).toHaveAttribute("data-board-texture", "ready");
       const expectedEmitters = puzzle.rings.reduce(
         (count, ring) => count + ring.parts.filter((part) => part.kind === "emitter").length,
         0,
@@ -276,7 +270,7 @@ test.describe("R3 board rendering", () => {
       // These are observations only: the real page/renderer readiness and all
       // ninety navigations remain. Read one immutable inspection board rather
       // than making separate traced calls for each count and attribute.
-      const observed = await board(page).evaluate((root) => ({
+      const observeBoard = () => board(page).evaluate((root) => ({
         puzzleIds: Array.from(document.querySelectorAll("[data-puzzle-id]")).map((element) => element.getAttribute("data-puzzle-id")),
         blockers: root.querySelectorAll("[data-blocker-cell]").length,
         blockerMarks: root.querySelectorAll(".blocker-mark").length,
@@ -292,30 +286,7 @@ test.describe("R3 board rendering", () => {
           y2: Number(element.getAttribute("y2")),
         })),
       }));
-      expect(observed.puzzleIds).toHaveLength(1);
-      expect(observed.puzzleIds[0]).toBe(puzzle.id);
-      expect(observed.blockers).toBe(expectedBlockers);
-      expect(observed.blockerMarks).toBe(0);
-      expect(observed.ringTextures).toBe(3);
-      const beamData = observed.beams;
-      expect(beamData).toHaveLength(expectedRenderSegments.length);
-      expect(new Set(beamData.map((beam) => beam.beamIndex))).toEqual(new Set(Array.from({ length: expectedEmitters }, (_, beamIndex) => beamIndex)));
-      for (const [segmentIndex, beam] of beamData.entries()) {
-        const expectedSegment = expectedRenderSegments[segmentIndex];
-        expect(beam.phase).toBe(expectedSegment.tracePhase);
-        expect(beam.sourceSlot).toBe(expectedSegment.sourceSlot);
-        expect(beam.endSlot).toBe(expectedSegment.destinationSlot);
-        expect(beam.beamIndex).toBe(expectedSegment.beamIndex);
-        expect(Math.abs(beam.x1 - expectedSegment.start.x)).toBeLessThan(0.01);
-        expect(Math.abs(beam.y1 - expectedSegment.start.y)).toBeLessThan(0.01);
-        expect(Math.abs(beam.x2 - expectedSegment.end.x)).toBeLessThan(0.01);
-        expect(Math.abs(beam.y2 - expectedSegment.end.y)).toBeLessThan(0.01);
-        expect(Math.hypot(beam.x2 - beam.x1, beam.y2 - beam.y1)).toBeGreaterThan(0);
-        seenSourceSlots.add(beam.sourceSlot);
-        seenDestinationSlots.add(beam.endSlot);
-      }
-
-      const visualData = await board(page).locator("svg.stone-board").evaluate((svg) => {
+      const observeLayers = () => board(page).locator("svg.stone-board").evaluate((svg) => {
         const children = Array.from(svg.children);
         const layerIndex = (selector: string): number => {
           const element = svg.querySelector(selector);
@@ -352,6 +323,39 @@ test.describe("R3 board rendering", () => {
           } : null,
         };
       });
+      const [directionEvidence, observed, visualData] = await Promise.all([
+        assertDirectionFrame(page, index === 0),
+        observeBoard(),
+        observeLayers(),
+      ]);
+      if (index === 0) {
+        await testInfo.attach("direction-native-batch-equivalence", {
+          body: JSON.stringify(directionEvidence, null, 2), contentType: "application/json",
+        });
+      }
+      expect(observed.puzzleIds).toHaveLength(1);
+      expect(observed.puzzleIds[0]).toBe(puzzle.id);
+      expect(observed.blockers).toBe(expectedBlockers);
+      expect(observed.blockerMarks).toBe(0);
+      expect(observed.ringTextures).toBe(3);
+      const beamData = observed.beams;
+      expect(beamData).toHaveLength(expectedRenderSegments.length);
+      expect(new Set(beamData.map((beam) => beam.beamIndex))).toEqual(new Set(Array.from({ length: expectedEmitters }, (_, beamIndex) => beamIndex)));
+      for (const [segmentIndex, beam] of beamData.entries()) {
+        const expectedSegment = expectedRenderSegments[segmentIndex];
+        expect(beam.phase).toBe(expectedSegment.tracePhase);
+        expect(beam.sourceSlot).toBe(expectedSegment.sourceSlot);
+        expect(beam.endSlot).toBe(expectedSegment.destinationSlot);
+        expect(beam.beamIndex).toBe(expectedSegment.beamIndex);
+        expect(Math.abs(beam.x1 - expectedSegment.start.x)).toBeLessThan(0.01);
+        expect(Math.abs(beam.y1 - expectedSegment.start.y)).toBeLessThan(0.01);
+        expect(Math.abs(beam.x2 - expectedSegment.end.x)).toBeLessThan(0.01);
+        expect(Math.abs(beam.y2 - expectedSegment.end.y)).toBeLessThan(0.01);
+        expect(Math.hypot(beam.x2 - beam.x1, beam.y2 - beam.y1)).toBeGreaterThan(0);
+        seenSourceSlots.add(beam.sourceSlot);
+        seenDestinationSlots.add(beam.endSlot);
+      }
+
       expect(visualData.layers.blockers).toBeGreaterThan(visualData.layers.rings);
       expect(visualData.layers.blockers).toBeLessThan(visualData.layers.beams);
       expect(visualData.layers.beams).toBeGreaterThanOrEqual(0);
