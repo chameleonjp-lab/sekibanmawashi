@@ -400,6 +400,7 @@ export function renderRun(
   let countdownInterval: number | null = null;
   let countdownTimeout: number | null = null;
   let intermissionTimeout: number | null = null;
+  let resultAwaitingDecision = false;
   let disposed = false;
   let generation = 0;
   let storageWarning = options.storageWarning ?? "";
@@ -521,6 +522,7 @@ export function renderRun(
     if (intermissionTimeout !== null) window.clearTimeout(intermissionTimeout);
     countdownTimeout = null;
     intermissionTimeout = null;
+    resultAwaitingDecision = false;
   };
   const dispose = (): void => {
     disposed = true;
@@ -694,6 +696,11 @@ export function renderRun(
     const opener = modalOpener;
     modalOpener = null;
     refreshStatus();
+    if (resultAwaitingDecision) {
+      resultAwaitingDecision = false;
+      completeRun();
+      return;
+    }
     if (opener?.isConnected && !opener.disabled) opener.focus({ preventScroll: true });
   };
 
@@ -730,6 +737,7 @@ export function renderRun(
 
   const confirmAbort = (): void => {
     if (activeModal !== "abort") return;
+    resultAwaitingDecision = false;
     closeModal();
     abortRun();
   };
@@ -784,8 +792,14 @@ export function renderRun(
     refresh();
     showConfetti();
     schedule(INTERMISSION_MS, () => {
-      if (questionIndex === 4) completeRun();
-      else beginQuestion(questionIndex + 1);
+      if (questionIndex !== 4) {
+        beginQuestion(questionIndex + 1);
+        return;
+      }
+      // Rendering the result replaces the entire game, including the
+      // confirmation dialog. Preserve the player's outstanding decision.
+      if (activeModal === "abort") resultAwaitingDecision = true;
+      else completeRun();
     });
   };
 

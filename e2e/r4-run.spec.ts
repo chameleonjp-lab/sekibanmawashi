@@ -475,6 +475,30 @@ test.describe("R4 run, timer, and storage acceptance", () => {
     );
     const boardTopBefore = await boardDocumentTop();
 
+    // Start the one-second measurement at the transition itself. WebKit
+    // round trips for the confetti and light checks consume part of the pause.
+    const pause = await page.evaluateHandle(() => {
+      const board = document.querySelector<HTMLElement>("[data-testid='game-screen'] .board-panel");
+      if (!board) throw new Error("Missing board before success");
+      const sample = () => {
+        const shell = document.querySelector<HTMLElement>("[data-testid='game-screen']");
+        return {
+          phase: shell?.dataset.phase,
+          id: shell?.dataset.puzzleId,
+          visible: shell?.querySelector(".board-panel") === board && board.getClientRects().length > 0
+            && getComputedStyle(board).visibility === "visible",
+          top: board.getBoundingClientRect().top + window.scrollY,
+        };
+      };
+      return { oneSecond: new Promise<ReturnType<typeof sample>>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (!document.querySelector("[data-testid='game-screen'][data-phase='intermission']")) return;
+          observer.disconnect();
+          window.setTimeout(() => resolve(sample()), 1_000);
+        });
+        observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-phase"], childList: true });
+      }) };
+    });
     await solveVisibleQuestion(page);
     await expect(phaseLocator(page, "intermission")).toBeVisible();
     await expect(page.locator("[data-testid='game-screen'] [data-confetti]")).toBeVisible();
@@ -482,10 +506,12 @@ test.describe("R4 run, timer, and storage acceptance", () => {
     await expect(page.locator("[data-confetti-side='right']")).toHaveCount(14);
     const lightCount = (await page.locator("[data-testid='game-screen'] [data-field='light-count']").textContent() ?? "").split("/").map((value) => Number(value.trim()));
     expect(lightCount[0]).toBe(lightCount[1]);
-    await page.waitForTimeout(1_000);
-    await expect(phaseLocator(page, "intermission")).toBeVisible();
-    expect(await readPuzzleId(page)).toBe(solvedPuzzleId);
-    expect(Math.abs(await boardDocumentTop() - boardTopBefore)).toBeLessThanOrEqual(1);
+    const held = await pause.evaluate((observation) => observation.oneSecond);
+    await pause.dispose();
+    expect(held.phase).toBe("intermission");
+    expect(held.id).toBe(solvedPuzzleId);
+    expect(held.visible).toBe(true);
+    expect(Math.abs(held.top - boardTopBefore)).toBeLessThanOrEqual(1);
 
     await waitForPlaying(page);
     expect(await readPuzzleId(page)).not.toBe(solvedPuzzleId);
@@ -781,6 +807,25 @@ test.describe("R4 run, timer, and storage acceptance", () => {
     if (!finalMove) throw new Error(`No solution move for ${puzzleId}`);
     const solvedAt = Date.now();
     await page.locator(`[data-action='select-ring'][data-ring='${finalMove.ring}']`).click();
+    // Sample within the actual pause, independently of the duration of
+    // the geometry and confetti assertions made from the test runner.
+    const pause = await page.evaluateHandle(() => {
+      const shell = document.querySelector<HTMLElement>("[data-testid='game-screen']");
+      if (!shell) throw new Error("Missing game before final move");
+      const sample = () => ({
+        phase: shell.dataset.phase,
+        id: shell.dataset.puzzleId,
+        visible: shell.isConnected && shell.getClientRects().length > 0 && getComputedStyle(shell).visibility === "visible",
+      });
+      return { held: new Promise<ReturnType<typeof sample>>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (shell.dataset.phase !== "intermission") return;
+          observer.disconnect();
+          window.setTimeout(() => resolve(sample()), 900);
+        });
+        observer.observe(shell, { attributes: true, attributeFilter: ["data-phase"] });
+      }) };
+    });
     await rotateButton(page, finalMove.type).click();
 
     await expect(phaseLocator(page, "intermission")).toBeVisible();
@@ -801,21 +846,54 @@ test.describe("R4 run, timer, and storage acceptance", () => {
     expect(await confetti.locator("[data-confetti-side='left']").count()).toBe(14);
     expect(await confetti.locator("[data-confetti-side='right']").count()).toBe(14);
 
-    await page.waitForTimeout(900);
-    await expect(phaseLocator(page, "intermission")).toBeVisible();
-    await expect(game(page)).toHaveAttribute("data-puzzle-id", puzzleId);
+    const held = await pause.evaluate((observation) => observation.held);
+    await pause.dispose();
+    expect(held).toEqual({ phase: "intermission", id: puzzleId, visible: true });
     await expect.poll(() => game(page).getAttribute("data-question-index"), { timeout: 2_000 }).toBe("1");
     expect(Date.now() - solvedAt).toBeGreaterThanOrEqual(1_400);
     await expect(game(page)).toHaveAttribute("data-phase", "playing");
     await expect(game(page).locator("[data-confetti]")).toBeHidden();
   });
 
+  async function armFinalAbort(page: Page): Promise<void> {
+    // WebKit can return from the final rotation click after the pause has
+    // elapsed. Activate the public button at the actual transition, then use
+    // normal pointer input for the decision after the original result deadline.
+    await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>("[data-testid='game-screen']");
+      if (!shell || shell.dataset.phase !== "playing" || shell.dataset.questionIndex !== "4") {
+        throw new Error("Expected the fifth question before solving");
+      }
+      const observer = new MutationObserver(() => {
+        if (shell.dataset.phase !== "intermission") return;
+        observer.disconnect();
+        const abort = shell.querySelector<HTMLButtonElement>("button[data-action='abort']");
+        if (!abort || abort.disabled || !abort.getClientRects().length || getComputedStyle(abort).visibility !== "visible") {
+          throw new Error("Abort must be visible and enabled during the final pause");
+        }
+        abort.click();
+      });
+      observer.observe(shell, { attributes: true, attributeFilter: ["data-phase"] });
+    });
+  }
+
+  async function checkFinalAbort(page: Page): Promise<void> {
+    await expect(visibleDialog(page)).toBeVisible();
+    await expect(phaseLocator(page, "intermission")).toBeVisible();
+    await page.waitForTimeout(1_700);
+    await expect(visibleDialog(page)).toBeVisible();
+    await expect(result(page)).toHaveCount(0);
+  }
+
   for (let targetIndex = 0; targetIndex < 5; targetIndex += 1) {
     test(`F03/F04: question ${targetIndex + 1} boundary cancels stale work before and after success`, async ({ page }) => {
       test.setTimeout(300_000);
-      const abortAndWait = async (): Promise<void> => {
-        await page.getByRole("button", { name: "中断" }).first().click();
-        await expect(visibleDialog(page)).toBeVisible();
+      const abortAndWait = async (duringFinalPause = false): Promise<void> => {
+        if (duringFinalPause) await checkFinalAbort(page);
+        else {
+          await page.getByRole("button", { name: "中断" }).first().click();
+          await expect(visibleDialog(page)).toBeVisible();
+        }
         await visibleDialog(page).getByRole("button", { name: "中断する" }).click();
         await expect(home(page)).toBeVisible();
         await page.waitForTimeout(1_700);
@@ -840,11 +918,29 @@ test.describe("R4 run, timer, and storage acceptance", () => {
       // immediately after success, including the fifth question's pause before results.
       await begin(page, "challenge");
       await solveThrough(targetIndex);
+      if (targetIndex === 4) await armFinalAbort(page);
       await solveVisibleQuestion(page);
       await expect(phaseLocator(page, "intermission")).toBeVisible();
-      await abortAndWait();
+      await abortAndWait(targetIndex === 4);
     });
   }
+
+  test("F03: continuing after the final pause shows the completed result once", async ({ page }) => {
+    test.setTimeout(300_000);
+    await gotoHome(page);
+    await begin(page, "challenge");
+    for (let index = 0; index < 4; index += 1) await solveVisibleQuestion(page);
+    await waitForPlaying(page);
+    await armFinalAbort(page);
+    await solveVisibleQuestion(page);
+    await expect(phaseLocator(page, "intermission")).toBeVisible();
+    await checkFinalAbort(page);
+    await visibleDialog(page).getByRole("button", { name: "続ける" }).click();
+    await expect(result(page)).toBeVisible();
+    await expect(game(page)).toHaveCount(0);
+    await expect(page.locator("[data-result-question]")).toHaveCount(5);
+    expect((await phaseHistory(page)).filter((phase) => phase === "result")).toHaveLength(1);
+  });
 
   test("F05: reload reports an unfinished run, keeps its assignment, and practice resets only the current puzzle", async ({ page }) => {
     await installIntervalProbe(page);
