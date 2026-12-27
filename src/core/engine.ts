@@ -62,10 +62,16 @@ export function decodeState(code: number): BoardState {
   return { rotations: [inner, middle, outer] };
 }
 
+// A fresh literal uses own data properties, unlike fill on array holes.
+// Keep the original creation path if the board width changes.
+function emptyRow(width: number): Cell[] {
+  return width === 12
+    ? [EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY, EMPTY]
+    : Array.from({ length: width }, () => EMPTY);
+}
+
 function occupancy(puzzle: Puzzle, rotations: BoardState["rotations"]): Cell[][] {
-  const cells: Cell[][] = Array.from({ length: RING_COUNT }, () =>
-    Array.from({ length: SLOT_COUNT }, () => EMPTY),
-  );
+  const cells: Cell[][] = Array.from({ length: RING_COUNT }, () => emptyRow(SLOT_COUNT));
   for (let ring = 0; ring < RING_COUNT; ring += 1) {
     for (const part of puzzle.rings[ring].parts) {
       const slot = worldSlot(part.slot, rotations[ring]);
