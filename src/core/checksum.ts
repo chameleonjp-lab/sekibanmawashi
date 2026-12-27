@@ -33,12 +33,16 @@ export function canonicalPuzzlePayload(puzzle: ChecksumInput): string {
 /** FNV-1a over UTF-8. The fixed-width hexadecimal result is the v2 checksum. */
 export function computePuzzleChecksum(puzzle: ChecksumInput): string {
   const bytes = new TextEncoder().encode(canonicalPuzzlePayload(puzzle));
-  let hash = 0xcbf29ce484222325n;
-  const prime = 0x100000001b3n;
-  const mask = 0xffffffffffffffffn;
+  // Multiply unsigned 32-bit halves by 0x00000100000001b3.
+  // Each intermediate is below 2^42, so Number arithmetic is exact.
+  let hi = 0xcbf29ce4;
+  let lo = 0x84222325;
   for (const byte of bytes) {
-    hash ^= BigInt(byte);
-    hash = (hash * prime) & mask;
+    const x = (lo ^ byte) >>> 0;
+    const product = x * 0x1b3;
+    const carry = (product / 0x100000000) >>> 0;
+    hi = (hi * 0x1b3 + x * 0x100 + carry) >>> 0;
+    lo = product >>> 0;
   }
-  return hash.toString(16).padStart(16, "0");
+  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
 }
