@@ -197,6 +197,26 @@ function emptyAnalysis(effectiveRingIndexes: number[], truncated: boolean, visit
   };
 }
 
+type SolveMemo = { compiled: CompiledPuzzle | undefined; effective: number[] | undefined };
+
+function equalNumbers(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
+function sameCompiled(a: CompiledPuzzle, b: CompiledPuzzle): boolean {
+  return a.targetMask === b.targetMask &&
+    a.emitterSlots.length === b.emitterSlots.length &&
+    a.occupiedMasks.length === b.occupiedMasks.length &&
+    a.emitterSlots.every((ring, i) => equalNumbers(ring, b.emitterSlots[i])) &&
+    a.occupiedMasks.every((ring, i) => equalNumbers(ring, b.occupiedMasks[i]));
+}
+
+/** Board-local helper. Each call validates and searches independently. */
+export function createBoardAnalyzer(): (puzzle: Puzzle, options?: AnalyzeOptions) => PuzzleAnalysis {
+  const memo: SolveMemo = { compiled: undefined, effective: undefined };
+  return (puzzle, options) => analyzePuzzleInternal(puzzle, options, memo);
+}
+
 /**
  * Analyze one puzzle with a six-edge BFS over the 1,728 rotation states.
  *
@@ -205,9 +225,23 @@ function emptyAnalysis(effectiveRingIndexes: number[], truncated: boolean, visit
  * independent rotations count as two even when they end at one state.
  */
 export function analyzePuzzle(puzzle: Puzzle, options?: AnalyzeOptions): PuzzleAnalysis {
+  return analyzePuzzleInternal(puzzle, options);
+}
+
+function analyzePuzzleInternal(puzzle: Puzzle, options?: AnalyzeOptions, memo?: SolveMemo): PuzzleAnalysis {
   const checked = assertValidPuzzle(puzzle);
   const compiled = compilePuzzle(checked);
-  const effectiveRingIndexes = makeEffectiveRings(compiled);
+  let effectiveRingIndexes: number[];
+  if (memo) {
+    if (!memo.compiled || !sameCompiled(memo.compiled, compiled) || !memo.effective) {
+      const effective = makeEffectiveRings(compiled);
+      memo.compiled = compiled;
+      memo.effective = effective;
+    }
+    effectiveRingIndexes = [...memo.effective];
+  } else {
+    effectiveRingIndexes = makeEffectiveRings(compiled);
+  }
   const maxVisitedStates = options?.maxVisitedStates;
   if (maxVisitedStates !== undefined &&
       (!Number.isInteger(maxVisitedStates) || maxVisitedStates < 1)) {
