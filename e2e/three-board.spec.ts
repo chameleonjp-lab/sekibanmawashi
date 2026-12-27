@@ -512,6 +512,10 @@ test.describe("Three stone and light acceptance", () => {
     const cycleDraws: DrawSnapshot[] = [];
     for (let cycle = 0; cycle < 3; cycle += 1) {
       for (let index = 0; index < 12; index += 1) await page.locator("[data-action='rotate-right']").click();
+      // The board queues the native draw with requestAnimationFrame. Check
+      // every accepted move, then sample only after that queued frame.
+      await expect(page.locator("[data-moves]")).toHaveAttribute("data-moves", String((cycle + 1) * 12));
+      await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
       const snapshot = await gpuSnapshot(page);
       expect(snapshot).toEqual(baseline);
       cycles.push(snapshot);
