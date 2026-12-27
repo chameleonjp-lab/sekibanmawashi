@@ -1075,6 +1075,11 @@ test.describe("R5 release readiness", () => {
       await assertButtonsReachable(page, viewport);
       await page.screenshot({ path: testInfo.outputPath(`r5-${viewport.name}-home-200.png`), fullPage: true });
       await setFontScale(page, 100);
+      // The 200% reachability pass scrolls to the last button. In WebKit,
+      // focusing the name field during the resize can move the start button
+      // between pointerdown and pointerup. Restore the home origin first.
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
 
       // Countdown and explanation are checked before the first question is
       // accepted. The modal must inert the underlying board and controls.

@@ -867,12 +867,45 @@ test.describe("R4 run, timer, and storage acceptance", () => {
     await expect(game(page).locator("[data-confetti]")).toBeHidden();
   });
 
+  async function armFinalAbort(page: Page): Promise<void> {
+    // WebKit can return from the final rotation click after the pause has
+    // elapsed. Activate the public button at the actual transition, then use
+    // normal pointer input for the decision after the original result deadline.
+    await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>("[data-testid='game-screen']");
+      if (!shell || shell.dataset.phase !== "playing" || shell.dataset.questionIndex !== "4") {
+        throw new Error("Expected the fifth question before solving");
+      }
+      const observer = new MutationObserver(() => {
+        if (shell.dataset.phase !== "intermission") return;
+        observer.disconnect();
+        const abort = shell.querySelector<HTMLButtonElement>("button[data-action='abort']");
+        if (!abort || abort.disabled || !abort.getClientRects().length || getComputedStyle(abort).visibility !== "visible") {
+          throw new Error("Abort must be visible and enabled during the final pause");
+        }
+        abort.click();
+      });
+      observer.observe(shell, { attributes: true, attributeFilter: ["data-phase"] });
+    });
+  }
+
+  async function checkFinalAbort(page: Page): Promise<void> {
+    await expect(visibleDialog(page)).toBeVisible();
+    await expect(phaseLocator(page, "intermission")).toBeVisible();
+    await page.waitForTimeout(1_700);
+    await expect(visibleDialog(page)).toBeVisible();
+    await expect(result(page)).toHaveCount(0);
+  }
+
   for (let targetIndex = 0; targetIndex < 5; targetIndex += 1) {
     test(`F03/F04: question ${targetIndex + 1} boundary cancels stale work before and after success`, async ({ page }) => {
       test.setTimeout(300_000);
-      const abortAndWait = async (): Promise<void> => {
-        await page.getByRole("button", { name: "中断" }).first().click();
-        await expect(visibleDialog(page)).toBeVisible();
+      const abortAndWait = async (duringFinalPause = false): Promise<void> => {
+        if (duringFinalPause) await checkFinalAbort(page);
+        else {
+          await page.getByRole("button", { name: "中断" }).first().click();
+          await expect(visibleDialog(page)).toBeVisible();
+        }
         await visibleDialog(page).getByRole("button", { name: "中断する" }).click();
         await expect(home(page)).toBeVisible();
         await page.waitForTimeout(1_700);
@@ -897,11 +930,29 @@ test.describe("R4 run, timer, and storage acceptance", () => {
       // immediately after success, including the fifth question's pause before results.
       await begin(page, "challenge");
       await solveThrough(targetIndex);
+      if (targetIndex === 4) await armFinalAbort(page);
       await solveVisibleQuestion(page);
       await expect(phaseLocator(page, "intermission")).toBeVisible();
-      await abortAndWait();
+      await abortAndWait(targetIndex === 4);
     });
   }
+
+  test("F03: continuing after the final pause shows the completed result once", async ({ page }) => {
+    test.setTimeout(300_000);
+    await gotoHome(page);
+    await begin(page, "challenge");
+    for (let index = 0; index < 4; index += 1) await solveVisibleQuestion(page);
+    await waitForPlaying(page);
+    await armFinalAbort(page);
+    await solveVisibleQuestion(page);
+    await expect(phaseLocator(page, "intermission")).toBeVisible();
+    await checkFinalAbort(page);
+    await visibleDialog(page).getByRole("button", { name: "続ける" }).click();
+    await expect(result(page)).toBeVisible();
+    await expect(game(page)).toHaveCount(0);
+    await expect(page.locator("[data-result-question]")).toHaveCount(5);
+    expect((await phaseHistory(page)).filter((phase) => phase === "result")).toHaveLength(1);
+  });
 
   test("F05: reload reports an unfinished run, keeps its assignment, and practice resets only the current puzzle", async ({ page }) => {
     await installIntervalProbe(page);
