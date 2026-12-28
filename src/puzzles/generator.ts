@@ -19,6 +19,7 @@ import {
 } from "./config.ts";
 import {
   analyzePuzzle,
+  createBoardAnalyzer,
   evaluateStateFast,
   type PuzzleAnalysis,
 } from "./solver.ts";
@@ -243,10 +244,11 @@ function candidatePuzzle(rng: Rng, band: DifficultyBand, candidateId: string): {
     const provisional = basePuzzle(candidateId, band.difficulty, parts, [0], goal);
     const targets = targetSlotsAtGoal(provisional, goal, rng, band);
     if (!targets) continue;
+    const analyzeBoard = createBoardAnalyzer();
     for (let initialAttempt = 0; initialAttempt < 16; initialAttempt += 1) {
       const initial = randomRotations(rng);
       const puzzle = basePuzzle(candidateId, band.difficulty, parts, targets, initial);
-      const analysis = analyzePuzzle(puzzle);
+      const analysis = analyzeBoard(puzzle);
       const reasons = reasonsForBand(puzzle, analysis, band);
       if (reasons.length === 0) return { puzzle, analysis };
     }
