@@ -475,6 +475,30 @@ test.describe("R4 run, timer, and storage acceptance", () => {
     );
     const boardTopBefore = await boardDocumentTop();
 
+    // Start the one-second measurement at the transition itself. WebKit
+    // round trips for the confetti and light checks consume part of the pause.
+    const pause = await page.evaluateHandle(() => {
+      const board = document.querySelector<HTMLElement>("[data-testid='game-screen'] .board-panel");
+      if (!board) throw new Error("Missing board before success");
+      const sample = () => {
+        const shell = document.querySelector<HTMLElement>("[data-testid='game-screen']");
+        return {
+          phase: shell?.dataset.phase,
+          id: shell?.dataset.puzzleId,
+          visible: shell?.querySelector(".board-panel") === board && board.getClientRects().length > 0
+            && getComputedStyle(board).visibility === "visible",
+          top: board.getBoundingClientRect().top + window.scrollY,
+        };
+      };
+      return { oneSecond: new Promise<ReturnType<typeof sample>>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (!document.querySelector("[data-testid='game-screen'][data-phase='intermission']")) return;
+          observer.disconnect();
+          window.setTimeout(() => resolve(sample()), 1_000);
+        });
+        observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["data-phase"], childList: true });
+      }) };
+    });
     await solveVisibleQuestion(page);
     await expect(phaseLocator(page, "intermission")).toBeVisible();
     await expect(page.locator("[data-testid='game-screen'] [data-confetti]")).toBeVisible();
@@ -482,10 +506,12 @@ test.describe("R4 run, timer, and storage acceptance", () => {
     await expect(page.locator("[data-confetti-side='right']")).toHaveCount(14);
     const lightCount = (await page.locator("[data-testid='game-screen'] [data-field='light-count']").textContent() ?? "").split("/").map((value) => Number(value.trim()));
     expect(lightCount[0]).toBe(lightCount[1]);
-    await page.waitForTimeout(1_000);
-    await expect(phaseLocator(page, "intermission")).toBeVisible();
-    expect(await readPuzzleId(page)).toBe(solvedPuzzleId);
-    expect(Math.abs(await boardDocumentTop() - boardTopBefore)).toBeLessThanOrEqual(1);
+    const held = await pause.evaluate((observation) => observation.oneSecond);
+    await pause.dispose();
+    expect(held.phase).toBe("intermission");
+    expect(held.id).toBe(solvedPuzzleId);
+    expect(held.visible).toBe(true);
+    expect(Math.abs(held.top - boardTopBefore)).toBeLessThanOrEqual(1);
 
     await waitForPlaying(page);
     expect(await readPuzzleId(page)).not.toBe(solvedPuzzleId);

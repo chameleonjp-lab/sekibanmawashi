@@ -811,10 +811,13 @@ async function applyMonochrome(page: Page, enabled: boolean): Promise<void> {
     if (active && !style) {
       style = document.createElement("style");
       style.id = "r5-monochrome-style";
-      style.textContent = "html.r5-monochrome, html.r5-monochrome * { filter: grayscale(1) !important; }";
+      // Filter the entire composited page once. A separate filter on each
+      // descendant also changes containing blocks and stalls WebKit on scroll.
+      style.textContent = "html.r5-monochrome { filter: grayscale(1) !important; }";
       document.head.append(style);
     }
   }, enabled);
+  await expect(page.locator("html")).toHaveCSS("filter", enabled ? "grayscale(1)" : "none");
 }
 
 async function setFontScale(page: Page, scale: 100 | 200): Promise<void> {
